@@ -1,0 +1,50 @@
+name: Docker Hub Test - Smart Inventory
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smart-inventory-docker-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker-build-and-push:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - { name: ims-auth-service, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/auth-service }
+          - { name: ims-product-service, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/product-service }
+          - { name: ims-order-service, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/order-service }
+          - { name: ims-inventory-service, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/inventory-service }
+          - { name: ims-statistics-service, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/statistics-service }
+          - { name: ims-api-gateway, context: Website/Inventory-Management-System-MERN-Stack-main/Backend/api-gateway }
+          - { name: ims-frontend, context: Website/Inventory-Management-System-MERN-Stack-main/Frontend }
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service.context }}
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.service.name }}:${{ github.run_number }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.service.name }}:latest

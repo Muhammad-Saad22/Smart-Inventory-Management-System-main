@@ -1,0 +1,195 @@
+name: Smart Inventory CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smart-inventory-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_DIR: Website/Inventory-Management-System-MERN-Stack-main
+  IMAGE_TAG: ${{ github.run_number }}
+
+jobs:
+  backend-tests:
+    name: Backend tests (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - auth-service
+          - product-service
+          - order-service
+          - inventory-service
+          - statistics-service
+          - api-gateway
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}/Backend/${{ matrix.service }}
+        run: npm install --no-audit --no-fund
+
+      - name: Run tests
+        working-directory: ${{ env.APP_DIR }}/Backend/${{ matrix.service }}
+        run: npm test
+
+  frontend-build:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        working-directory: ${{ env.APP_DIR }}/Frontend
+        run: npm install --no-audit --no-fund
+
+      - name: Build frontend
+        working-directory: ${{ env.APP_DIR }}/Frontend
+        run: npm run build
+
+  build-and-push:
+    name: Build and push ${{ matrix.image }}
+    needs:
+      - backend-tests
+      - frontend-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ims-auth-service
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/auth-service
+          - image: ims-product-service
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/product-service
+          - image: ims-order-service
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/order-service
+          - image: ims-inventory-service
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/inventory-service
+          - image: ims-statistics-service
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/statistics-service
+          - image: ims-api-gateway
+            context: Website/Inventory-Management-System-MERN-Stack-main/Backend/api-gateway
+          - image: ims-frontend
+            context: Website/Inventory-Management-System-MERN-Stack-main/Frontend
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:${{ env.IMAGE_TAG }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}:latest
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  deploy:
+    name: Deploy to Kubernetes Cloud VM
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Start SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Configure SSH known hosts
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          : "${SSH_KNOWN_HOSTS:?Add SSH_KNOWN_HOSTS to GitHub Actions secrets}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Copy existing Kubernetes folder to Cloud VM
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?Add SSH_HOST to GitHub Actions secrets}"
+          : "${SSH_USER:?Add SSH_USER to GitHub Actions secrets}"
+          SSH_PORT="${SSH_PORT:-22}"
+          REMOTE_DIR="/tmp/smart-inventory-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh -p "$SSH_PORT" -o StrictHostKeyChecking=yes \
+            "$SSH_USER@$SSH_HOST" "mkdir -p '$REMOTE_DIR'"
+          scp -P "$SSH_PORT" -o StrictHostKeyChecking=yes -r \
+            "$APP_DIR/k8s" "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          echo "REMOTE_DIR=$REMOTE_DIR" >> "$GITHUB_ENV"
+
+      - name: Send deployment settings and run K8s_run.sh
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          JWT_EXPIRES_IN: ${{ secrets.JWT_EXPIRES_IN }}
+          IMAGE_TAG: ${{ env.IMAGE_TAG }}
+          REMOTE_DIR: ${{ env.REMOTE_DIR }}
+        run: |
+          set -euo pipefail
+          : "${SSH_HOST:?SSH_HOST is required}"
+          : "${SSH_USER:?SSH_USER is required}"
+          : "${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME is required}"
+          : "${JWT_SECRET:?JWT_SECRET is required}"
+          : "${REMOTE_DIR:?REMOTE_DIR is required}"
+          SSH_PORT="${SSH_PORT:-22}"
+
+          DEPLOY_ENV_FILE="$RUNNER_TEMP/ims-deploy.env"
+          trap 'rm -f "$DEPLOY_ENV_FILE"' EXIT
+          umask 077
+          {
+            printf 'DOCKERHUB_USERNAME=%q\n' "$DOCKERHUB_USERNAME"
+            printf 'IMAGE_TAG=%q\n' "$IMAGE_TAG"
+            printf 'JWT_SECRET=%q\n' "$JWT_SECRET"
+            printf 'JWT_EXPIRES_IN=%q\n' "${JWT_EXPIRES_IN:-1d}"
+          } > "$DEPLOY_ENV_FILE"
+
+          scp -P "$SSH_PORT" -o StrictHostKeyChecking=yes \
+            "$DEPLOY_ENV_FILE" "$SSH_USER@$SSH_HOST:$REMOTE_DIR/deploy.env"
+
+          ssh -p "$SSH_PORT" -o StrictHostKeyChecking=yes "$SSH_USER@$SSH_HOST" \
+            "REMOTE_DIR='$REMOTE_DIR' bash '$REMOTE_DIR/k8s/K8s_run.sh'"

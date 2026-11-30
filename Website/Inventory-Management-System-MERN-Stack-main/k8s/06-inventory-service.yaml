@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-service
+  namespace: smart-inventory
+  labels:
+    app: inventory-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inventory-service
+  template:
+    metadata:
+      labels:
+        app: inventory-service
+    spec:
+      containers:
+        - name: inventory-service
+          image: elwany/ims-inventory-service:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 4004
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 4004
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 4004
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          env:
+            - name: INVENTORY_SERVICE_PORT
+              value: "4004"
+            - name: INVENTORY_MONGO_URI
+              value: "mongodb://mongo:27017/inventory_stock"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory-service
+  namespace: smart-inventory
+spec:
+  selector:
+    app: inventory-service
+  ports:
+    - port: 4004
+      targetPort: 4004
+  type: ClusterIP
