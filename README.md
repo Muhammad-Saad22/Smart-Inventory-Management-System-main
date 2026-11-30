@@ -355,7 +355,7 @@ Prometheus and Grafana monitor:
 This project demonstrates how DevOps practices can transform an inventory management system into a scalable, reliable, and production-ready platform using automation, monitoring, and cloud infrastructure.
 
 By completing this project, you will gain hands-on experience with industry-standard DevOps tools and practices used in modern software companies.
-
+Tahnk You
 ---
 
 ## Project Resources
